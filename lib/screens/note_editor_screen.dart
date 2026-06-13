@@ -1,9 +1,13 @@
 import 'package:flutter/material.dart';
+import 'package:google_fonts/google_fonts.dart';
 import 'package:image_picker/image_picker.dart';
 import 'dart:typed_data';
 import '../models/note.dart';
 import '../helpers/file_helper.dart';
 
+// ─────────────────────────────────────────────────────────────────────────────
+// NoteEditorScreen — Distraction-free note editor
+// ─────────────────────────────────────────────────────────────────────────────
 class NoteEditorScreen extends StatefulWidget {
   final Note? note;
 
@@ -13,13 +17,26 @@ class NoteEditorScreen extends StatefulWidget {
   State<NoteEditorScreen> createState() => _NoteEditorScreenState();
 }
 
-class _NoteEditorScreenState extends State<NoteEditorScreen> {
+class _NoteEditorScreenState extends State<NoteEditorScreen>
+    with SingleTickerProviderStateMixin {
+  // ── Text controllers ──────────────────────────────────────────────────────
   late TextEditingController _titleController;
   late TextEditingController _contentController;
+
+  // ── Focus nodes for animated underline ───────────────────────────────────
+  final FocusNode _titleFocus = FocusNode();
+  final FocusNode _contentFocus = FocusNode();
+
+  // ── Image state ───────────────────────────────────────────────────────────
   late List<int> _imageIndices;
   bool _isLoading = true;
   final ImagePicker _imagePicker = ImagePicker();
   late Note _currentNote;
+
+  // ── Animation for title underline expansion ───────────────────────────────
+  late AnimationController _underlineController;
+  late Animation<double> _underlineWidth;
+  bool _titleFocused = false;
 
   @override
   void initState() {
@@ -28,9 +45,41 @@ class _NoteEditorScreenState extends State<NoteEditorScreen> {
     _titleController = TextEditingController(text: _currentNote.title);
     _contentController = TextEditingController(text: _currentNote.content);
     _imageIndices = [];
+
+    // Title underline animation
+    _underlineController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 300),
+    );
+    _underlineWidth = CurvedAnimation(
+      parent: _underlineController,
+      curve: Curves.easeOut,
+    );
+
+    // Listen to title focus changes
+    _titleFocus.addListener(() {
+      setState(() => _titleFocused = _titleFocus.hasFocus);
+      if (_titleFocus.hasFocus) {
+        _underlineController.forward();
+      } else {
+        _underlineController.reverse();
+      }
+    });
+
     _loadImages();
   }
 
+  @override
+  void dispose() {
+    _titleController.dispose();
+    _contentController.dispose();
+    _titleFocus.dispose();
+    _contentFocus.dispose();
+    _underlineController.dispose();
+    super.dispose();
+  }
+
+  // ── Load existing images ──────────────────────────────────────────────────
   Future<void> _loadImages() async {
     if (widget.note != null) {
       final indices = await FileHelper.getNoteImageIndices(_currentNote.id);
@@ -39,19 +88,11 @@ class _NoteEditorScreenState extends State<NoteEditorScreen> {
         _isLoading = false;
       });
     } else {
-      setState(() {
-        _isLoading = false;
-      });
+      setState(() => _isLoading = false);
     }
   }
 
-  @override
-  void dispose() {
-    _titleController.dispose();
-    _contentController.dispose();
-    super.dispose();
-  }
-
+  // ── Pick and save image (existing logic preserved) ────────────────────────
   Future<void> _pickAndSaveImage() async {
     try {
       final XFile? pickedFile = await _imagePicker.pickImage(
@@ -69,16 +110,13 @@ class _NoteEditorScreenState extends State<NoteEditorScreen> {
           }
         }
 
-        // Save the note first if it's new (so image has a valid noteId)
+        // Save the note first if it's new
         await FileHelper.saveNote(_currentNote);
-
-        // Read image bytes from picked file
-        final imageBytes = await pickedFile.readAsBytes();
 
         final success = await FileHelper.saveNoteImage(
           _currentNote.id,
           targetIndex,
-          imageBytes,
+          pickedFile.path,
         );
 
         if (success && mounted) {
@@ -88,128 +126,74 @@ class _NoteEditorScreenState extends State<NoteEditorScreen> {
               _imageIndices.sort();
             }
           });
-
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Gambar berhasil ditambahkan')),
-          );
+          _showSnack('Gambar berhasil ditambahkan');
         }
       }
     } catch (e) {
-      print('Error picking image: $e');
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Kesalahan: $e')),
-        );
-      }
+      if (mounted) _showSnack('Kesalahan: $e');
     }
   }
 
+  // ── Delete image (existing logic preserved) ───────────────────────────────
   Future<void> _deleteImage(int index) async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Hapus Gambar'),
-        content: const Text('Apakah Anda ingin menghapus gambar ini?'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('Batal'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text('Hapus'),
-          ),
-        ],
-      ),
+    final confirmed = await _showConfirmDialog(
+      title: 'Hapus Gambar',
+      message: 'Apakah Anda ingin menghapus gambar ini?',
     );
-
     if (confirmed == true) {
       final success = await FileHelper.deleteNoteImage(_currentNote.id, index);
       if (success && mounted) {
-        setState(() {
-          _imageIndices.remove(index);
-        });
-
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Gambar telah dihapus')),
-        );
+        setState(() => _imageIndices.remove(index));
+        _showSnack('Gambar telah dihapus');
       }
     }
   }
 
+  // ── Save note (existing logic preserved) ─────────────────────────────────
   Future<void> _saveNote() async {
     if (_titleController.text.trim().isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Silakan masukkan judul catatan')),
-      );
+      _showSnack('Silakan masukkan judul catatan');
       return;
     }
-
     try {
       final noteToSave = _currentNote.copyWith(
-        title: _titleController.text,
+        title: _titleController.text.trim(),
         content: _contentController.text,
         lastModified: DateTime.now(),
         imageCount: _imageIndices.isEmpty ? 0 : _imageIndices.last,
       );
-
       await FileHelper.saveNote(noteToSave);
-
       if (mounted) {
         Navigator.pop(context, noteToSave);
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Catatan berhasil disimpan')),
-        );
+        _showSnack('Catatan berhasil disimpan');
       }
     } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Kesalahan: $e')),
-        );
-      }
+      if (mounted) _showSnack('Kesalahan: $e');
     }
   }
 
+  // ── Delete note (existing logic preserved) ────────────────────────────────
   Future<void> _deleteNote() async {
     if (widget.note == null) return;
-
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Hapus Catatan'),
-        content: const Text('Apakah Anda ingin menghapus catatan ini sepenuhnya?'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('Batal'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text('Hapus'),
-          ),
-        ],
-      ),
+    final confirmed = await _showConfirmDialog(
+      title: 'Hapus Catatan',
+      message: 'Catatan ini akan dihapus permanen.',
+      destructive: true,
     );
-
     if (confirmed == true) {
       try {
         await FileHelper.deleteNote(_currentNote.id);
         if (mounted) {
           Navigator.pop(context, null);
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Catatan telah dihapus')),
-          );
+          _showSnack('Catatan telah dihapus');
         }
       } catch (e) {
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('Kesalahan: $e')),
-          );
-        }
+        if (mounted) _showSnack('Kesalahan: $e');
       }
     }
   }
 
+  // ── Helpers ───────────────────────────────────────────────────────────────
   Note _createNewNote() {
     return Note(
       id: DateTime.now().millisecondsSinceEpoch.toString(),
@@ -220,232 +204,522 @@ class _NoteEditorScreenState extends State<NoteEditorScreen> {
     );
   }
 
+  void _showSnack(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(message)),
+    );
+  }
+
+  Future<bool?> _showConfirmDialog({
+    required String title,
+    required String message,
+    bool destructive = false,
+  }) {
+    return showDialog<bool>(
+      context: context,
+      builder: (_) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: Text(
+          title,
+          style: GoogleFonts.plusJakartaSans(fontWeight: FontWeight.w700),
+        ),
+        content: Text(
+          message,
+          style: GoogleFonts.plusJakartaSans(),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: Text('Batal', style: GoogleFonts.plusJakartaSans()),
+          ),
+          FilledButton(
+            style: destructive
+                ? FilledButton.styleFrom(backgroundColor: Colors.red)
+                : null,
+            onPressed: () => Navigator.pop(context, true),
+            child: Text(
+              destructive ? 'Hapus' : 'OK',
+              style: GoogleFonts.plusJakartaSans(),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // ── Build ─────────────────────────────────────────────────────────────────
   @override
   Widget build(BuildContext context) {
     if (_isLoading) {
       return Scaffold(
-        appBar: AppBar(title: const Text('Memuat...')),
+        appBar: AppBar(),
         body: const Center(child: CircularProgressIndicator()),
       );
     }
 
-    final bool isNewNote = widget.note == null;
-    final bool canAddMoreImages = _imageIndices.length < FileHelper.maxImagesPerNote;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final primaryColor = Theme.of(context).colorScheme.primary;
+    final bgColor = isDark ? const Color(0xFF1E1E2E) : const Color(0xFFFAFAFA);
+    final textColor = isDark ? Colors.white : const Color(0xFF2D2D2D);
+    final hintColor = isDark
+        ? Colors.white.withOpacity(0.3)
+        : const Color(0xFFBDBDBD);
+    final isNewNote = widget.note == null;
+    final canAddMoreImages = _imageIndices.length < FileHelper.maxImagesPerNote;
 
     return Scaffold(
+      backgroundColor: bgColor,
+
+      // ── Custom AppBar ─────────────────────────────────────────────────────
       appBar: AppBar(
-        title: Text(isNewNote ? 'Catatan Baru' : 'Edit Catatan'),
+        backgroundColor: bgColor,
+        elevation: 0,
+        scrolledUnderElevation: 0,
+        leading: IconButton(
+          icon: Container(
+            padding: const EdgeInsets.all(8),
+            decoration: BoxDecoration(
+              color: primaryColor.withOpacity(0.1),
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Icon(
+              Icons.arrow_back_rounded,
+              color: primaryColor,
+              size: 20,
+            ),
+          ),
+          onPressed: () => Navigator.pop(context),
+        ),
+        title: Text(
+          isNewNote ? 'Catatan Baru' : 'Edit Catatan',
+          style: GoogleFonts.plusJakartaSans(
+            fontSize: 17,
+            fontWeight: FontWeight.w600,
+            color: textColor,
+          ),
+        ),
+        centerTitle: true,
         actions: [
+          // Delete button (only for existing notes)
           if (!isNewNote)
             IconButton(
-              icon: const Icon(Icons.delete),
+              icon: Container(
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: Colors.red.withOpacity(0.1),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: const Icon(
+                  Icons.delete_outline_rounded,
+                  color: Colors.red,
+                  size: 20,
+                ),
+              ),
               onPressed: _deleteNote,
             ),
+          // Save button
+          IconButton(
+            icon: Container(
+              padding: const EdgeInsets.all(8),
+              decoration: BoxDecoration(
+                color: primaryColor.withOpacity(0.1),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Icon(
+                Icons.done_rounded,
+                color: primaryColor,
+                size: 20,
+              ),
+            ),
+            onPressed: _saveNote,
+          ),
+          const SizedBox(width: 4),
         ],
       ),
-      body: SingleChildScrollView(
-        child: Column(
-          children: [
-            Padding(
-              padding: const EdgeInsets.all(16.0),
-              child: TextField(
-                controller: _titleController,
-                decoration: InputDecoration(
-                  hintText: 'Judul Catatan',
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  labelText: 'Judul',
-                ),
-                style: const TextStyle(
-                  fontSize: 18,
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16.0),
-              child: TextField(
-                controller: _contentController,
-                decoration: InputDecoration(
-                  hintText: 'Isi Catatan',
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  labelText: 'Isi',
-                ),
-                maxLines: 6,
-                minLines: 4,
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.all(16.0),
+
+      // ── Editor Body ───────────────────────────────────────────────────────
+      body: Column(
+        children: [
+          Expanded(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(20, 8, 20, 20),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  // ── Title field with animated underline ───────────────────
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
-                        'Gambar (${_imageIndices.length}/${FileHelper.maxImagesPerNote})',
-                        style: const TextStyle(
-                          fontSize: 16,
-                          fontWeight: FontWeight.bold,
+                      TextField(
+                        controller: _titleController,
+                        focusNode: _titleFocus,
+                        style: GoogleFonts.plusJakartaSans(
+                          fontSize: 24,
+                          fontWeight: FontWeight.w700,
+                          color: textColor,
+                          height: 1.3,
+                        ),
+                        decoration: InputDecoration(
+                          hintText: 'Judul catatan...',
+                          hintStyle: GoogleFonts.plusJakartaSans(
+                            fontSize: 24,
+                            fontWeight: FontWeight.w700,
+                            color: hintColor,
+                          ),
+                          border: InputBorder.none,
+                          contentPadding: EdgeInsets.zero,
+                        ),
+                        textInputAction: TextInputAction.next,
+                        onSubmitted: (_) => _contentFocus.requestFocus(),
+                      ),
+                      // Animated underline bar
+                      AnimatedBuilder(
+                        animation: _underlineWidth,
+                        builder: (_, __) => Container(
+                          height: 2,
+                          margin: const EdgeInsets.only(top: 4),
+                          child: Row(
+                            children: [
+                              // Filled (animated) portion
+                              Flexible(
+                                flex: (_underlineWidth.value * 100).round(),
+                                child: Container(
+                                  color: primaryColor,
+                                ),
+                              ),
+                              // Unfilled portion
+                              Flexible(
+                                flex: 100 -
+                                    (_underlineWidth.value * 100).round(),
+                                child: Container(
+                                  color: primaryColor.withOpacity(0.15),
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
                       ),
-                      if (canAddMoreImages)
-                        ElevatedButton.icon(
-                          onPressed: _pickAndSaveImage,
-                          icon: const Icon(Icons.add_photo_alternate),
-                          label: const Text('Tambah Gambar'),
+                    ],
+                  ),
+                  const SizedBox(height: 16),
+
+                  // ── Content field ─────────────────────────────────────────
+                  TextField(
+                    controller: _contentController,
+                    focusNode: _contentFocus,
+                    style: GoogleFonts.plusJakartaSans(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w400,
+                      color: textColor.withOpacity(0.85),
+                      height: 1.7,
+                    ),
+                    decoration: InputDecoration(
+                      hintText: 'Tulis catatanmu di sini...',
+                      hintStyle: GoogleFonts.plusJakartaSans(
+                        fontSize: 15,
+                        color: hintColor,
+                        height: 1.7,
+                      ),
+                      border: InputBorder.none,
+                      contentPadding: EdgeInsets.zero,
+                    ),
+                    maxLines: null,
+                    minLines: 8,
+                    keyboardType: TextInputType.multiline,
+                  ),
+                  const SizedBox(height: 24),
+
+                  // ── Images Section ────────────────────────────────────────
+                  Row(
+                    children: [
+                      Icon(
+                        Icons.photo_library_outlined,
+                        size: 16,
+                        color: primaryColor.withOpacity(0.7),
+                      ),
+                      const SizedBox(width: 8),
+                      Text(
+                        'Foto (${_imageIndices.length}/${FileHelper.maxImagesPerNote})',
+                        style: GoogleFonts.plusJakartaSans(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                          color: primaryColor.withOpacity(0.7),
                         ),
+                      ),
                     ],
                   ),
                   const SizedBox(height: 12),
-                  if (_imageIndices.isEmpty)
-                    Container(
-                      width: double.infinity,
-                      padding: const EdgeInsets.all(24),
-                      decoration: BoxDecoration(
-                        border: Border.all(color: Colors.grey),
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: const Center(
-                        child: Text('Tidak ada gambar'),
-                      ),
-                    )
-                  else
-                    SizedBox(
-                      height: 200,
-                      child: ListView.builder(
-                        scrollDirection: Axis.horizontal,
-                        itemCount: _imageIndices.length,
-                        itemBuilder: (context, index) {
-                          final imageIndex = _imageIndices[index];
+
+                  // Image thumbnails + add button
+                  SizedBox(
+                    height: 110,
+                    child: ListView(
+                      scrollDirection: Axis.horizontal,
+                      children: [
+                        // Existing image thumbnails
+                        ..._imageIndices.map((imageIndex) {
                           return FutureBuilder<Uint8List?>(
                             future: FileHelper.getNoteImageBytes(
                               _currentNote.id,
                               imageIndex,
                             ),
                             builder: (context, snapshot) {
-                              if (snapshot.connectionState ==
-                                  ConnectionState.waiting) {
-                                return Padding(
-                                  padding: const EdgeInsets.all(8.0),
-                                  child: Container(
-                                    width: 180,
-                                    decoration: BoxDecoration(
-                                      border: Border.all(color: Colors.grey),
-                                      borderRadius: BorderRadius.circular(8),
-                                    ),
-                                    child: const Center(
-                                      child: CircularProgressIndicator(),
-                                    ),
-                                  ),
-                                );
-                              }
-
-                              if (snapshot.hasData && snapshot.data != null) {
-                                return Padding(
-                                  padding: const EdgeInsets.all(8.0),
-                                  child: Stack(
-                                    children: [
-                                      ClipRRect(
-                                        borderRadius: BorderRadius.circular(8),
-                                        child: Image.memory(
-                                          snapshot.data!,
-                                          width: 180,
-                                          height: 180,
-                                          fit: BoxFit.cover,
-                                        ),
-                                      ),
-                                      Positioned(
-                                        top: 4,
-                                        right: 4,
-                                        child: GestureDetector(
-                                          onTap: () =>
-                                              _deleteImage(imageIndex),
-                                          child: Container(
-                                            decoration: BoxDecoration(
-                                              color: Colors.red,
-                                              borderRadius:
-                                                  BorderRadius.circular(20),
-                                            ),
-                                            padding: const EdgeInsets.all(4),
-                                            child: const Icon(
-                                              Icons.close,
-                                              color: Colors.white,
-                                              size: 20,
-                                            ),
-                                          ),
-                                        ),
-                                      ),
-                                      Positioned(
-                                        bottom: 4,
-                                        left: 4,
-                                        child: Container(
-                                          decoration: BoxDecoration(
-                                            color: Colors.black87,
-                                            borderRadius:
-                                                BorderRadius.circular(4),
-                                          ),
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: 8,
-                                            vertical: 4,
-                                          ),
-                                          child: Text(
-                                            '$imageIndex/${FileHelper.maxImagesPerNote}',
-                                            style: const TextStyle(
-                                              color: Colors.white,
-                                              fontSize: 12,
-                                            ),
-                                          ),
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                );
-                              }
-
-                              return Padding(
-                                padding: const EdgeInsets.all(8.0),
-                                child: Container(
-                                  width: 180,
-                                  decoration: BoxDecoration(
-                                    border: Border.all(color: Colors.grey),
-                                    borderRadius: BorderRadius.circular(8),
-                                  ),
-                                  child: const Center(
-                                    child: Text('Gambar tidak dimuat'),
-                                  ),
-                                ),
+                              return _ImageThumbnail(
+                                bytes: snapshot.data,
+                                isLoading: snapshot.connectionState ==
+                                    ConnectionState.waiting,
+                                label:
+                                    '$imageIndex/${FileHelper.maxImagesPerNote}',
+                                onDelete: () => _deleteImage(imageIndex),
+                                isDark: isDark,
                               );
                             },
                           );
-                        },
-                      ),
+                        }),
+
+                        // Add photo button chip
+                        if (canAddMoreImages)
+                          GestureDetector(
+                            onTap: _pickAndSaveImage,
+                            child: Container(
+                              width: 100,
+                              height: 100,
+                              margin: const EdgeInsets.only(right: 10),
+                              decoration: BoxDecoration(
+                                border: Border.all(
+                                  color: primaryColor.withOpacity(0.3),
+                                  width: 1.5,
+                                  strokeAlign: BorderSide.strokeAlignInside,
+                                ),
+                                borderRadius: BorderRadius.circular(14),
+                                color: primaryColor.withOpacity(0.05),
+                              ),
+                              child: Column(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  Icon(
+                                    Icons.add_photo_alternate_outlined,
+                                    color: primaryColor,
+                                    size: 28,
+                                  ),
+                                  const SizedBox(height: 6),
+                                  Text(
+                                    'Tambah',
+                                    style: GoogleFonts.plusJakartaSans(
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w500,
+                                      color: primaryColor,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+
+                        // Empty state for images
+                        if (_imageIndices.isEmpty && !canAddMoreImages)
+                          Center(
+                            child: Text(
+                              'Tidak ada foto',
+                              style: GoogleFonts.plusJakartaSans(
+                                color: hintColor,
+                              ),
+                            ),
+                          ),
+                      ],
                     ),
+                  ),
                 ],
               ),
             ),
-            Padding(
-              padding: const EdgeInsets.all(16.0),
-              child: SizedBox(
-                width: double.infinity,
-                child: ElevatedButton(
-                  onPressed: _saveNote,
-                  style: ElevatedButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(vertical: 12),
-                  ),
-                  child: const Text(
-                    'Simpan Catatan',
-                    style: TextStyle(fontSize: 16),
-                  ),
+          ),
+
+          // ── Character counter bar ─────────────────────────────────────────
+          _CharacterCounterBar(
+            controller: _contentController,
+            isDark: isDark,
+            primaryColor: primaryColor,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Image Thumbnail Widget
+// ─────────────────────────────────────────────────────────────────────────────
+class _ImageThumbnail extends StatelessWidget {
+  final Uint8List? bytes;
+  final bool isLoading;
+  final String label;
+  final VoidCallback onDelete;
+  final bool isDark;
+
+  const _ImageThumbnail({
+    required this.bytes,
+    required this.isLoading,
+    required this.label,
+    required this.onDelete,
+    required this.isDark,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final borderColor =
+        isDark ? Colors.white.withOpacity(0.1) : Colors.grey.shade200;
+
+    return Container(
+      width: 100,
+      height: 100,
+      margin: const EdgeInsets.only(right: 10),
+      child: Stack(
+        children: [
+          // Image or placeholder
+          ClipRRect(
+            borderRadius: BorderRadius.circular(14),
+            child: isLoading
+                ? Container(
+                    color: borderColor,
+                    child: const Center(
+                      child: SizedBox(
+                        width: 24,
+                        height: 24,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      ),
+                    ),
+                  )
+                : bytes != null
+                    ? Image.memory(
+                        bytes!,
+                        width: 100,
+                        height: 100,
+                        fit: BoxFit.cover,
+                      )
+                    : Container(
+                        color: borderColor,
+                        child: const Icon(Icons.broken_image_outlined),
+                      ),
+          ),
+          // Delete button
+          Positioned(
+            top: 4,
+            right: 4,
+            child: GestureDetector(
+              onTap: onDelete,
+              child: Container(
+                width: 24,
+                height: 24,
+                decoration: const BoxDecoration(
+                  color: Colors.red,
+                  shape: BoxShape.circle,
+                ),
+                child: const Icon(
+                  Icons.close_rounded,
+                  color: Colors.white,
+                  size: 14,
                 ),
               ),
             ),
-          ],
-        ),
+          ),
+          // Index label
+          Positioned(
+            bottom: 4,
+            left: 4,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+              decoration: BoxDecoration(
+                color: Colors.black54,
+                borderRadius: BorderRadius.circular(6),
+              ),
+              child: Text(
+                label,
+                style: const TextStyle(color: Colors.white, fontSize: 10),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Character Counter Bar (bottom of editor)
+// ─────────────────────────────────────────────────────────────────────────────
+class _CharacterCounterBar extends StatefulWidget {
+  final TextEditingController controller;
+  final bool isDark;
+  final Color primaryColor;
+
+  const _CharacterCounterBar({
+    required this.controller,
+    required this.isDark,
+    required this.primaryColor,
+  });
+
+  @override
+  State<_CharacterCounterBar> createState() => _CharacterCounterBarState();
+}
+
+class _CharacterCounterBarState extends State<_CharacterCounterBar> {
+  @override
+  void initState() {
+    super.initState();
+    widget.controller.addListener(_rebuild);
+  }
+
+  void _rebuild() => setState(() {});
+
+  @override
+  void dispose() {
+    widget.controller.removeListener(_rebuild);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final charCount = widget.controller.text.length;
+    final borderColor = widget.isDark
+        ? Colors.white.withOpacity(0.06)
+        : Colors.grey.shade200;
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
+      decoration: BoxDecoration(
+        border: Border(top: BorderSide(color: borderColor, width: 1)),
+      ),
+      child: Row(
+        children: [
+          Icon(
+            Icons.text_fields_rounded,
+            size: 14,
+            color: widget.primaryColor.withOpacity(0.5),
+          ),
+          const SizedBox(width: 6),
+          Text(
+            '$charCount karakter',
+            style: GoogleFonts.plusJakartaSans(
+              fontSize: 12,
+              fontWeight: FontWeight.w500,
+              color: widget.isDark
+                  ? Colors.white.withOpacity(0.35)
+                  : const Color(0xFFBDBDBD),
+            ),
+          ),
+          const Spacer(),
+          Text(
+            '${widget.controller.text.split(' ').where((w) => w.isNotEmpty).length} kata',
+            style: GoogleFonts.plusJakartaSans(
+              fontSize: 12,
+              fontWeight: FontWeight.w500,
+              color: widget.isDark
+                  ? Colors.white.withOpacity(0.35)
+                  : const Color(0xFFBDBDBD),
+            ),
+          ),
+        ],
       ),
     );
   }

@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:typed_data';
+import 'package:image_picker/image_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/note.dart';
 
@@ -61,16 +62,20 @@ class FileHelper {
     }
   }
 
-  // Save image for a note at specific index (stored as base64)
+  // Save image for a note at specific index based on source path
   static Future<bool> saveNoteImage(
     String noteId,
     int index,
-    Uint8List imageBytes,
+    String sourcePath,
   ) async {
     try {
       if (index < 1 || index > _maxImagesPerNote) {
         throw Exception('Image index must be between 1 and $_maxImagesPerNote');
       }
+
+      // Read image bytes from the source path
+      final xFile = XFile(sourcePath);
+      final Uint8List imageBytes = await xFile.readAsBytes();
 
       final prefs = await SharedPreferences.getInstance();
       final key = '${_imageKeyPrefix}${noteId}_$index';
